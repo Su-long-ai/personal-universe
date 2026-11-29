@@ -1,0 +1,20 @@
+name: Runtime public preflight
+on:
+  push:
+    branches:
+      - runtime-public-preflight-20261130
+permissions:
+  contents: read
+jobs:
+  runner:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Runner alive
+        run: echo RUNNER_OK
+  cloudflare-secret:
+    runs-on: ubuntu-latest
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - name: Secret present
+        run: test -n "$CF_TOKEN"
