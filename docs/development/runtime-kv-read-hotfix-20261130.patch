@@ -1,0 +1,227 @@
+diff --git a/runtime-bridge/src/index.ts b/runtime-bridge/src/index.ts
+index bdedaaf..469d441 100644
+--- a/runtime-bridge/src/index.ts
++++ b/runtime-bridge/src/index.ts
+@@ -81,10 +81,16 @@ type RuntimeEventReceipt = {
+   ack_reason?: string;
+   wake_requested: boolean;
+   wake_reason?: string;
+ };
+
++type EventIndexMetadata = {
++  v: 1;
++  status: "pending" | "consumed";
++  received_at: string;
++};
++
+ type DeliverySummary = {
+   matched: number;
+   delivered: number;
+   failed: number;
+ };
+@@ -436,10 +442,59 @@ async function listAllKeys(env: Env, prefix: string, maxKeys = 5000): Promise<st
+     cursor = page.cursor;
+   } while (cursor);
+   return names;
+ }
+
++function eventIndexKey(project: string, receiptId: string): string {
++  return "event-index:" + project + ":" + receiptId;
++}
++
++function eventIndexMetadata(receipt: RuntimeEventReceipt): EventIndexMetadata {
++  return { v: 1, status: receipt.status, received_at: receipt.received_at };
++}
++
++function parseEventIndexMetadata(value: unknown): EventIndexMetadata | null {
++  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
++  const meta = value as Record<string, unknown>;
++  if (meta.v !== 1 || (meta.status !== "pending" && meta.status !== "consumed") ||
++      typeof meta.received_at !== "string" || !Number.isFinite(Date.parse(meta.received_at))) return null;
++  return { v: 1, status: meta.status, received_at: meta.received_at };
++}
++
++async function listEventIndex(env: Env, project: string, maxKeys = 5000): Promise<Map<string, EventIndexMetadata>> {
++  const prefix = "event-index:" + project + ":";
++  const result = new Map<string, EventIndexMetadata>();
++  let cursor: string | undefined = undefined;
++  do {
++    const page: KVNamespaceListResult<EventIndexMetadata> =
++      await env.RUNTIME.list<EventIndexMetadata>({ prefix, cursor, limit: 1000 });
++    for (const key of page.keys) {
++      const receiptId = key.name.slice(prefix.length);
++      const metadata = parseEventIndexMetadata(key.metadata);
++      if (receiptId && metadata) result.set(eventKey(project, receiptId), metadata);
++      if (result.size >= maxKeys) return result;
++    }
++    if (page.list_complete) break;
++    cursor = page.cursor;
++  } while (cursor);
++  return result;
++}
++
++async function writeEventReceipt(env: Env, key: string, receipt: RuntimeEventReceipt): Promise<void> {
++  await env.RUNTIME.put(key, JSON.stringify(receipt), { expirationTtl: EVENT_RECEIPT_TTL_SECONDS });
++  const indexKey = eventIndexKey(receipt.project, receipt.receipt_id);
++  try {
++    await env.RUNTIME.put(indexKey, "1", {
++      expirationTtl: EVENT_RECEIPT_TTL_SECONDS,
++      metadata: eventIndexMetadata(receipt),
++    });
++  } catch (e) {
++    try { await env.RUNTIME.delete(indexKey); } catch {}
++    console.log("event_index_write_failed", receipt.receipt_id, e instanceof Error ? e.message : String(e));
++  }
++}
++
+ async function getSubscriptionById(env: Env, id: string): Promise<Subscription | null> {
+   const raw = await env.RUNTIME.get("sub:" + id);
+   if (!raw) return null;
+   try {
+     const sub = JSON.parse(raw) as Subscription;
+@@ -490,38 +545,97 @@ async function deliverToMatching(env: Env, event: any): Promise<DeliverySummary>
+     }
+   }
+   return { matched, delivered, failed };
+ }
+
+-async function listPendingEvents(env: Env, project: string, limit = MAX_PENDING_EVENTS_RETURNED): Promise<RuntimeEventReceipt[]> {
+-  const names = await listAllKeys(env, "event:" + project + ":");
++async function readPendingEventsFromNames(
++  env: Env,
++  project: string,
++  names: string[],
++  limit = MAX_PENDING_EVENTS_RETURNED,
++): Promise<RuntimeEventReceipt[]> {
+   const receipts: RuntimeEventReceipt[] = [];
+   for (const name of names) {
+     const raw = await env.RUNTIME.get(name);
+     if (!raw) continue;
+     try {
+       const receipt = JSON.parse(raw) as RuntimeEventReceipt;
+-      if (receipt.status === "pending") receipts.push(receipt);
++      if (receipt.project === project && eventKey(project, receipt.receipt_id) === name && receipt.status === "pending")
++        receipts.push(receipt);
+     } catch {
+       continue;
+     }
+   }
+   receipts.sort((a, b) => Date.parse(a.received_at) - Date.parse(b.received_at));
+   return receipts.slice(0, Math.max(1, Math.min(limit, MAX_PENDING_EVENTS_RETURNED)));
+ }
+
++async function eventInventory(env: Env, project: string): Promise<Array<{ name: string; metadata: EventIndexMetadata | null }>> {
++  const [names, index] = await Promise.all([
++    listAllKeys(env, "event:" + project + ":"),
++    listEventIndex(env, project).catch(() => new Map<string, EventIndexMetadata>()),
++  ]);
++  return names.map(name => ({ name, metadata: index.get(name) ?? null }));
++}
++
++async function listPendingEvents(env: Env, project: string, limit = MAX_PENDING_EVENTS_RETURNED): Promise<RuntimeEventReceipt[]> {
++  const cap = Math.max(1, Math.min(limit, MAX_PENDING_EVENTS_RETURNED));
++  const inventory = await eventInventory(env, project);
++  const candidates: Array<{ name: string; received_at: string; receipt?: RuntimeEventReceipt }> = [];
++
++  for (const entry of inventory) {
++    if (entry.metadata) {
++      if (entry.metadata.status === "pending")
++        candidates.push({ name: entry.name, received_at: entry.metadata.received_at });
++      continue;
++    }
++    const raw = await env.RUNTIME.get(entry.name);
++    if (!raw) continue;
++    try {
++      const receipt = JSON.parse(raw) as RuntimeEventReceipt;
++      if (receipt.project === project && eventKey(project, receipt.receipt_id) === entry.name && receipt.status === "pending")
++        candidates.push({ name: entry.name, received_at: receipt.received_at, receipt });
++    } catch {
++      continue;
++    }
++  }
++
++  candidates.sort((a, b) => Date.parse(a.received_at) - Date.parse(b.received_at));
++  const receipts: RuntimeEventReceipt[] = [];
++  for (const candidate of candidates.slice(0, cap)) {
++    if (candidate.receipt) {
++      receipts.push(candidate.receipt);
++      continue;
++    }
++    const raw = await env.RUNTIME.get(candidate.name);
++    if (!raw) return readPendingEventsFromNames(env, project, inventory.map(item => item.name), cap);
++    try {
++      const receipt = JSON.parse(raw) as RuntimeEventReceipt;
++      if (receipt.project !== project || eventKey(project, receipt.receipt_id) !== candidate.name ||
++          receipt.status !== "pending" || receipt.received_at !== candidate.received_at)
++        return readPendingEventsFromNames(env, project, inventory.map(item => item.name), cap);
++      receipts.push(receipt);
++    } catch {
++      return readPendingEventsFromNames(env, project, inventory.map(item => item.name), cap);
++    }
++  }
++  return receipts;
++}
++
+ async function countPendingEvents(env: Env, project: string): Promise<number> {
+-  const events = await listPendingEvents(env, project, MAX_PENDING_EVENTS_RETURNED);
+-  if (events.length < MAX_PENDING_EVENTS_RETURNED) return events.length;
+-  const names = await listAllKeys(env, "event:" + project + ":");
++  const inventory = await eventInventory(env, project);
+   let count = 0;
+-  for (const name of names) {
+-    const raw = await env.RUNTIME.get(name);
++  for (const entry of inventory) {
++    if (entry.metadata) {
++      if (entry.metadata.status === "pending") count++;
++      continue;
++    }
++    const raw = await env.RUNTIME.get(entry.name);
+     if (!raw) continue;
+     try {
+       const receipt = JSON.parse(raw) as RuntimeEventReceipt;
+-      if (receipt.status === "pending") count++;
++      if (receipt.project === project && eventKey(project, receipt.receipt_id) === entry.name && receipt.status === "pending") count++;
+     } catch {
+       continue;
+     }
+   }
+   return count;
+@@ -534,11 +648,11 @@ async function markReceiptConsumed(env: Env, project: string, receiptId: string)
+   try {
+     const receipt = JSON.parse(raw) as RuntimeEventReceipt;
+     if (receipt.status !== "pending") return;
+     receipt.status = "consumed";
+     receipt.consumed_at = new Date().toISOString();
+-    await env.RUNTIME.put(key, JSON.stringify(receipt), { expirationTtl: EVENT_RECEIPT_TTL_SECONDS });
++    await writeEventReceipt(env, key, receipt);
+   } catch {
+     return;
+   }
+ }
+
+@@ -573,11 +687,11 @@ async function ackRuntimeEventDirect(
+   }
+
+   receipt.status = "consumed";
+   receipt.consumed_at = new Date().toISOString();
+   receipt.ack_reason = reason || "acknowledged";
+-  await env.RUNTIME.put(key, JSON.stringify(receipt), { expirationTtl: EVENT_RECEIPT_TTL_SECONDS });
++  await writeEventReceipt(env, key, receipt);
+   await appendAudit(env, project, "event.acknowledged", {
+     receipt_id: receiptId,
+     source: receipt.source,
+     type: receipt.type,
+     event_id: receipt.event_id,
+@@ -1963,11 +2077,11 @@ async function ingestRuntimeEventDirect(
+     dedupe_key: dedupeKey,
+     received_at: new Date().toISOString(),
+     status: "pending",
+     ...normalized,
+   };
+-  await env.RUNTIME.put(key, JSON.stringify(receipt), { expirationTtl: EVENT_RECEIPT_TTL_SECONDS });
++  await writeEventReceipt(env, key, receipt);
+   await appendAudit(env, normalized.project, "event.received", {
+     receipt_id: receiptId,
+     source: normalized.source,
+     type: normalized.type,
+     event_id: normalized.event_id,
