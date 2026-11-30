@@ -1,5 +1,10 @@
 name: Runtime production source snapshot
 on:
+  push:
+    branches:
+      - runtime-public-preflight-20261130
+    paths:
+      - .github/workflows/runtime-production-source-snapshot.yml
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,13 +24,11 @@ jobs:
           curl --fail-with-body --silent --show-error             "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/scripts/$CF_WORKER_NAME"             -H "Authorization: Bearer $CF_TOKEN"             -o out/worker-response.bin
           python - <<'PY'
           from pathlib import Path
+          import hashlib
           p=Path("out/worker-response.bin")
           b=p.read_bytes()
-          # Cloudflare may return raw JS or multipart form-data. Keep exact bytes;
-          # also extract a JS-looking payload when straightforward.
-          Path("out/worker-response.sha256").write_text(__import__("hashlib").sha256(b).hexdigest()+"\n")
+          Path("out/worker-response.sha256").write_text(hashlib.sha256(b).hexdigest()+"\n")
           if b.startswith(b'--') and b'Content-Disposition:' in b:
-              # best-effort extraction of largest body part; exact raw response remains authoritative
               parts=b.split(b'\r\n--')
               candidates=[]
               for part in parts:
@@ -35,7 +38,6 @@ jobs:
                       if len(body)>1000:
                           candidates.append(body)
               if candidates:
-                  max(candidates,key=len)
                   Path("out/worker.js").write_bytes(max(candidates,key=len))
           elif b'export' in b or b'addEventListener' in b or b'fetch(' in b:
               Path("out/worker.js").write_bytes(b)
