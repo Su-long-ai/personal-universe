@@ -1,0 +1,35 @@
+name: Runtime v61 single subscription smoke
+on:
+  push:
+    branches:
+      - runtime-public-preflight-20261130
+    paths:
+      - .github/workflows/runtime-v61-single-sub-smoke.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    env:
+      URL: https://personal-universe-runtime-bridge.3308623936.workers.dev
+      WORKER: personal-universe-runtime-bridge
+      VERSION: 19d14b2b-6300-4853-9227-04250a0ec2c6
+    steps:
+      - name: MCP inventory via version override
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --silent --show-error             "$URL/mcp"             -H "Content-Type: application/json"             -H "Accept: application/json, text/event-stream"             -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$VERSION\""             --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'             -o tools.json
+          for t in get_scheduler_state get_project_state get_runtime_status emit_runtime_event get_project_atlas; do
+            jq -e --arg t "$t" '[.result.tools[].name] | index($t) != null' tools.json >/dev/null
+          done
+          echo "V61_TOOL_INVENTORY_PASS"
+
+      - name: Event schema still available
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --silent --show-error             "$URL/mcp"             -H "Content-Type: application/json"             -H "Accept: application/json, text/event-stream"             -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$VERSION\""             --data '{"jsonrpc":"2.0","id":2,"method":"events/list","params":{}}'             -o events.json
+          jq -e '.result.events[] | select(.name=="task.available")' events.json >/dev/null
+          echo "V61_EVENTS_PASS"
