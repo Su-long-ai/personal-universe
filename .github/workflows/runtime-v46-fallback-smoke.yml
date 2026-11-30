@@ -1,0 +1,35 @@
+name: Runtime v46 fallback smoke
+on:
+  push:
+    branches:
+      - runtime-public-preflight-20261130
+    paths:
+      - .github/workflows/runtime-v46-fallback-smoke.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    env:
+      URL: https://personal-universe-runtime-bridge.3308623936.workers.dev
+      WORKER: personal-universe-runtime-bridge
+      VERSION: 26b37453-7aa3-4bbd-843f-12eab59d4261
+    steps:
+      - name: MCP inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --silent --show-error             "$URL/mcp"             -H "Content-Type: application/json"             -H "Accept: application/json, text/event-stream"             -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$VERSION\""             --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'             -o tools.json
+          jq -e '[.result.tools[].name] | index("get_scheduler_state") != null' tools.json >/dev/null
+          jq -e '[.result.tools[].name] | index("get_project_state") != null' tools.json >/dev/null
+          jq -e '[.result.tools[].name] | index("get_runtime_status") != null' tools.json >/dev/null
+          echo "TOOLS_PASS"
+
+      - name: Public policy path
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --silent --show-error             "$URL/mcp"             -H "Content-Type: application/json"             -H "Accept: application/json, text/event-stream"             -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$VERSION\""             --data '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_project_policy","arguments":{"project":"personal-universe"}}}'             -o policy.json
+          jq -e '.result.structuredContent.ok == true' policy.json >/dev/null
+          echo "POLICY_PASS"
