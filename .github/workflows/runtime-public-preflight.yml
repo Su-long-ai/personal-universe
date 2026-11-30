@@ -3,18 +3,40 @@ on:
   push:
     branches:
       - runtime-public-preflight-20261130
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  runner:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Runner alive
-        run: echo RUNNER_OK
-  cloudflare-secret:
+  cloudflare-builds-read:
     runs-on: ubuntu-latest
     env:
-      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_API_TOKEN }}
+      CF_ACCOUNT_ID: 56004c67c368c50e7e8b07aa49618976
+      CF_WORKER_NAME: personal-universe-runtime-bridge
     steps:
       - name: Secret present
+        shell: bash
         run: test -n "$CF_TOKEN"
+
+      - name: Resolve immutable Worker tag
+        id: worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          response="$(curl --fail-with-body --silent --show-error             "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/scripts"             -H "Authorization: Bearer $CF_TOKEN")"
+          tag="$(jq -r --arg name "$CF_WORKER_NAME" '.result[] | select(.id == $name) | .tag' <<<"$response" | head -n1)"
+          test -n "$tag"
+          test "$tag" != "null"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "WORKER_TAG_RESOLVED"
+
+      - name: Verify Workers Builds read access
+        shell: bash
+        env:
+          WORKER_TAG: ${{ steps.worker.outputs.tag }}
+        run: |
+          set -euo pipefail
+          response="$(curl --fail-with-body --silent --show-error             "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/builds/workers/$WORKER_TAG/builds?per_page=1"             -H "Authorization: Bearer $CF_TOKEN")"
+          jq -e '.success == true' <<<"$response" >/dev/null
+          count="$(jq -r '.result_info.total_count // (.result | length) // 0' <<<"$response")"
+          echo "CLOUDFLARE_BUILDS_READ_OK count=$count"
