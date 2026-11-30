@@ -1,0 +1,53 @@
+name: Runtime active deployment snapshot
+on:
+  push:
+    branches:
+      - runtime-public-preflight-20261130
+    paths:
+      - .github/workflows/runtime-active-deployment-snapshot.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_API_TOKEN }}
+      CF_ACCOUNT_ID: 56004c67c368c50e7e8b07aa49618976
+      CF_WORKER_NAME: personal-universe-runtime-bridge
+    steps:
+      - name: Read deployments and versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl --fail-with-body --silent --show-error             "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/scripts/$CF_WORKER_NAME/deployments"             -H "Authorization: Bearer $CF_TOKEN"             -o out/deployments.json
+          curl --fail-with-body --silent --show-error             "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/scripts/$CF_WORKER_NAME/versions"             -H "Authorization: Bearer $CF_TOKEN"             -o out/versions.json
+          jq -e '.success == true' out/deployments.json >/dev/null
+          jq -e '.success == true' out/versions.json >/dev/null
+          python - <<'PY'
+          from pathlib import Path
+          import json, hashlib
+          for n in ("deployments.json","versions.json"):
+              b=Path("out",n).read_bytes()
+              Path("out",n+".sha256").write_text(hashlib.sha256(b).hexdigest()+"\n")
+          d=json.loads(Path("out/deployments.json").read_text())
+          rows=d.get("result",[]) or []
+          summary=[]
+          for dep in rows[:20]:
+              summary.append({
+                  "id":dep.get("id"),
+                  "created_on":dep.get("created_on"),
+                  "source":dep.get("source"),
+                  "strategy":dep.get("strategy"),
+                  "versions":dep.get("versions")
+              })
+          Path("out/deployments-summary.json").write_text(json.dumps(summary,indent=2,ensure_ascii=False))
+          PY
+      - name: Upload snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-active-deployment-snapshot
+          path: out/
+          if-no-files-found: error
+          retention-days: 1
