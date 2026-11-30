@@ -1,0 +1,35 @@
+name: Runtime v48 bounded PR summary smoke
+on:
+  push:
+    branches:
+      - runtime-public-preflight-20261130
+    paths:
+      - .github/workflows/runtime-v48-bounded-pr-summary-smoke.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    env:
+      URL: https://personal-universe-runtime-bridge.3308623936.workers.dev
+      WORKER: personal-universe-runtime-bridge
+      VERSION: 2098c964-80bc-4d09-9a7e-b863da6468b0
+    steps:
+      - name: MCP inventory via version override
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --silent --show-error             "$URL/mcp"             -H "Content-Type: application/json"             -H "Accept: application/json, text/event-stream"             -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$VERSION\""             --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'             -o tools.json
+          for t in get_scheduler_state get_project_state get_runtime_status emit_runtime_event get_project_atlas; do
+            jq -e --arg t "$t" '[.result.tools[].name] | index($t) != null' tools.json >/dev/null
+          done
+          echo "V48_TOOL_INVENTORY_PASS"
+
+      - name: Unauthorized scheduler read still fenced
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --silent --show-error             "$URL/mcp"             -H "Content-Type: application/json"             -H "Accept: application/json, text/event-stream"             -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$VERSION\""             --data '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_scheduler_state","arguments":{"project":"personal-universe","limit":24}}}'             -o unauthorized.json
+          jq -e '.error.code == -32001' unauthorized.json >/dev/null
+          echo "V48_AUTH_BOUNDARY_PASS"
