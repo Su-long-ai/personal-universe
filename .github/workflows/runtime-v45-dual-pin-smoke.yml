@@ -1,0 +1,34 @@
+name: Runtime v45 dual pin smoke
+on:
+  push:
+    branches:
+      - runtime-public-preflight-20261130
+    paths:
+      - .github/workflows/runtime-v45-dual-pin-smoke.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    env:
+      URL: https://personal-universe-runtime-bridge.3308623936.workers.dev
+      WORKER: personal-universe-runtime-bridge
+      VERSION: 7a164446-5bc1-4f5a-86bb-9ec8900d94a5
+    steps:
+      - name: MCP inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --silent --show-error             "$URL/mcp"             -H "Content-Type: application/json"             -H "Accept: application/json, text/event-stream"             -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$VERSION\""             --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'             -o tools.json
+          jq -e '[.result.tools[].name] | index("get_scheduler_state") != null' tools.json >/dev/null
+          jq -e '[.result.tools[].name] | index("get_project_policy") != null' tools.json >/dev/null
+          echo "TOOLS_PASS"
+
+      - name: Diagnostic removed
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --silent --show-error             "$URL/mcp"             -H "Content-Type: application/json"             -H "Accept: application/json, text/event-stream"             -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$VERSION\""             --data '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_project_policy","arguments":{"project":"personal-universe"}}}'             -o policy.json
+          jq -e '.result.structuredContent.caller_subject_sha256 == null' policy.json >/dev/null
+          echo "DIAGNOSTIC_REMOVED_PASS"
