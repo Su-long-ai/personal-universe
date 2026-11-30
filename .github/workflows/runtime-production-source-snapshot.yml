@@ -1,0 +1,49 @@
+name: Runtime production source snapshot
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_BUILDS_API_TOKEN }}
+      CF_ACCOUNT_ID: 56004c67c368c50e7e8b07aa49618976
+      CF_WORKER_NAME: personal-universe-runtime-bridge
+    steps:
+      - name: Fetch current Worker source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl --fail-with-body --silent --show-error             "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/scripts/$CF_WORKER_NAME"             -H "Authorization: Bearer $CF_TOKEN"             -o out/worker-response.bin
+          python - <<'PY'
+          from pathlib import Path
+          p=Path("out/worker-response.bin")
+          b=p.read_bytes()
+          # Cloudflare may return raw JS or multipart form-data. Keep exact bytes;
+          # also extract a JS-looking payload when straightforward.
+          Path("out/worker-response.sha256").write_text(__import__("hashlib").sha256(b).hexdigest()+"\n")
+          if b.startswith(b'--') and b'Content-Disposition:' in b:
+              # best-effort extraction of largest body part; exact raw response remains authoritative
+              parts=b.split(b'\r\n--')
+              candidates=[]
+              for part in parts:
+                  if b'\r\n\r\n' in part:
+                      body=part.split(b'\r\n\r\n',1)[1]
+                      body=body.rsplit(b'\r\n',1)[0]
+                      if len(body)>1000:
+                          candidates.append(body)
+              if candidates:
+                  max(candidates,key=len)
+                  Path("out/worker.js").write_bytes(max(candidates,key=len))
+          elif b'export' in b or b'addEventListener' in b or b'fetch(' in b:
+              Path("out/worker.js").write_bytes(b)
+          PY
+      - name: Upload snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-production-source-snapshot
+          path: out/
+          if-no-files-found: error
+          retention-days: 1
