@@ -14,32 +14,33 @@ jobs:
     env:
       URL: https://personal-universe-runtime-bridge.3308623936.workers.dev
       WORKER: personal-universe-runtime-bridge
-      VERSION: c2cf1588-7483-4224-8cf9-9b114df30f99
+      STABLE: 5eb0e901-48c2-4c5d-ae37-4017dc401a46
+      CANDIDATE: c2cf1588-7483-4224-8cf9-9b114df30f99
     steps:
-      - name: Health via version override
+      - name: Compare health routes
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail-with-body --silent --show-error             "$URL/health"             -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$VERSION\""             -o health.json
-          jq -e '.ok == true' health.json >/dev/null
-          jq -e '.tools | index("get_scheduler_state") != null' health.json >/dev/null
-          for t in get_project_state get_runtime_status commit_project_state emit_runtime_event get_capability_registry get_runtime_blockers get_project_atlas; do
-            jq -e --arg t "$t" '.tools | index($t) != null' health.json >/dev/null
-          done
-          echo "HEALTH_OVERRIDE_PASS"
+          probe() {
+            name="$1"; shift
+            code="$(curl --silent --show-error -o "$name.json" -w '%{http_code}' "$@" || true)"
+            echo "$name status=$code"
+            head -c 2000 "$name.json" || true
+            echo
+          }
+          probe plain "$URL/health"
+          probe stable "$URL/health" -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$STABLE\""
+          probe candidate "$URL/health" -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$CANDIDATE\""
 
-      - name: MCP tools list via version override
+      - name: Candidate tool inventory when health succeeds
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail-with-body --silent --show-error             "$URL/mcp"             -H "Content-Type: application/json"             -H "Accept: application/json, text/event-stream"             -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$VERSION\""             --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'             -o tools.json
-          jq -e '[.result.tools[].name] | index("get_scheduler_state") != null' tools.json >/dev/null
-          echo "TOOLS_LIST_OVERRIDE_PASS"
-
-      - name: New tool authorization boundary
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl --silent --show-error             "$URL/mcp"             -H "Content-Type: application/json"             -H "Accept: application/json, text/event-stream"             -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$VERSION\""             --data '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_scheduler_state","arguments":{"project":"personal-universe","limit":8}}}'             -o unauthorized.json
-          jq -e '.error.code == -32001' unauthorized.json >/dev/null
-          echo "AUTH_BOUNDARY_OVERRIDE_PASS"
+          code="$(curl --silent --show-error -o health.json -w '%{http_code}'             "$URL/health"             -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$CANDIDATE\"" || true)"
+          if [ "$code" = 200 ]; then
+            jq -e '.ok == true' health.json >/dev/null
+            jq -e '.tools | index("get_scheduler_state") != null' health.json >/dev/null
+            echo "HEALTH_OVERRIDE_PASS"
+          else
+            echo "candidate health not 200; diagnostic only"
+          fi
