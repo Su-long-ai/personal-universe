@@ -1,0 +1,36 @@
+name: Runtime v43 production smoke
+on:
+  push:
+    branches:
+      - runtime-public-preflight-20261130
+    paths:
+      - .github/workflows/runtime-v43-production-smoke.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    env:
+      URL: https://personal-universe-runtime-bridge.3308623936.workers.dev
+      WORKER: personal-universe-runtime-bridge
+      ROLLBACK: 5eb0e901-48c2-4c5d-ae37-4017dc401a46
+    steps:
+      - name: Production MCP inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --silent --show-error             "$URL/mcp"             -H "Content-Type: application/json"             -H "Accept: application/json, text/event-stream"             --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'             -o prod.json
+          jq -e '[.result.tools[].name] | index("get_scheduler_state") != null' prod.json >/dev/null
+          for t in get_project_state get_runtime_status commit_project_state emit_runtime_event get_capability_registry get_runtime_blockers get_project_atlas; do
+            jq -e --arg t "$t" '[.result.tools[].name] | index($t) != null' prod.json >/dev/null
+          done
+          echo "PRODUCTION_TOOL_INVENTORY_PASS"
+
+      - name: Rollback version still available by override
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --silent --show-error             "$URL/mcp"             -H "Content-Type: application/json"             -H "Accept: application/json, text/event-stream"             -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$ROLLBACK\""             --data '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'             -o rollback.json
+          jq -e '[.result.tools[].name] | index("get_scheduler_state") == null' rollback.json >/dev/null
+          echo "ROLLBACK_OVERRIDE_PASS"
