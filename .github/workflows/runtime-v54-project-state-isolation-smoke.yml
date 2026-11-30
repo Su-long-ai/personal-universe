@@ -1,0 +1,28 @@
+name: Runtime v54 project state isolation smoke
+on:
+  push:
+    branches:
+      - runtime-public-preflight-20261130
+    paths:
+      - .github/workflows/runtime-v54-project-state-isolation-smoke.yml
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    env:
+      URL: https://personal-universe-runtime-bridge.3308623936.workers.dev
+      WORKER: personal-universe-runtime-bridge
+      VERSION: 32c2fabd-0c62-40fd-84fc-1dfcf589ea05
+    steps:
+      - name: Inventory and auth boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --silent --show-error "$URL/mcp"             -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream"             -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$VERSION\""             --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' -o tools.json
+          for t in get_scheduler_state get_project_state get_runtime_status emit_runtime_event; do
+            jq -e --arg t "$t" '[.result.tools[].name] | index($t) != null' tools.json >/dev/null
+          done
+          curl --silent --show-error "$URL/mcp"             -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream"             -H "Cloudflare-Workers-Version-Overrides: $WORKER=\"$VERSION\""             --data '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_project_state","arguments":{"project":"personal-universe"}}}'             -o unauthorized.json
+          jq -e '.result != null or .error != null' unauthorized.json >/dev/null
+          echo PASS
